@@ -325,6 +325,38 @@ detect_node_current_harvester_version()
   fi
 }
 
+# download_addon_manifest works like download_file, but fails at once on HTTP 404:
+# the target ISO doesn't ship the manifest (built before harvester/harvester#12347),
+# and retrying won't change that.
+download_addon_manifest()
+{
+  local url=$1
+  local output=$2
+  local code
+
+  echo "Downloading the file from \"$url\" to \"$output\"..."
+  local i=0
+  while [[ "$i" -lt 100 ]]; do
+    if code=$(curl -sSL "$url" -o "$output.part" -w '%{http_code}'); then
+      if [ "$code" = "200" ]; then
+        mv "$output.part" "$output"
+        return 0
+      fi
+      if [ "$code" = "404" ]; then
+        rm -f "$output.part"
+        echo "[ERROR] The upgrade repo has no \"$url\". The target ISO must ship the rendered addon manifests under addons/ (harvester/harvester#12347)."
+        return 1
+      fi
+    fi
+    echo "Failed to download the requested file from \"$url\" (HTTP code: ${code:-none}), retrying ($i)..."
+    sleep 10
+    i=$((i + 1))
+  done
+
+  rm -f "$output.part"
+  return 1
+}
+
 # get_addon_manifest downloads the addon manifest from the upgrade repo on first use
 # and prints the path of the cached copy
 get_addon_manifest()
@@ -338,10 +370,21 @@ get_addon_manifest()
 
   local manifest="$CACHED_ADDONS_DIR/${name}.yaml"
   if [ ! -f "$manifest" ]; then
-    download_file "$UPGRADE_REPO_ADDONS_ROOT/${name}.yaml" "$manifest" >&2 || return 1
+    download_addon_manifest "$UPGRADE_REPO_ADDONS_ROOT/${name}.yaml" "$manifest" >&2 || return 1
   fi
 
   echo "$manifest"
+}
+
+# prefetch_addon_manifests downloads the addon manifests read from the upgrade repo
+# into the cache. Fail before changing anything if the repo doesn't ship them.
+prefetch_addon_manifests()
+{
+  local name
+  local manifests="vm-import-controller pcidevices-controller harvester-seeder descheduler nvidia-driver-toolkit kubeovn-operator"
+  for name in $manifests; do
+    get_addon_manifest $name >/dev/null || return 1
+  done
 }
 
 upgrade_addon()
